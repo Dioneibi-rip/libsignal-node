@@ -62,3 +62,29 @@ Licensed under the GPLv3: http://www.gnu.org/licenses/gpl-3.0.html
 
 * Copyright 2015-2016 Open Whisper Systems
 * Copyright 2017-2018 Forsta Inc
+
+Baileys and missing group sessions
+----------------------------------
+When Baileys sends to a group, it still needs a one-to-one Signal session for
+any participant device that must receive the group sender-key distribution
+message. If a participant device is stale, newly joined, migrated between PN/LID
+identifiers, or missing from the auth store, encryption cannot safely continue
+for that device until Baileys fetches a fresh pre-key bundle and injects a new
+session.
+
+This package now raises `NoSessionError` (a subclass of `SessionError`) for
+missing or closed session records. The error keeps the original message text for
+backwards compatibility and also includes structured fields that Baileys-style
+integrations can use to recover without guessing from stack traces:
+
+* `code: "NO_SESSION"`
+* `addr`: the Signal protocol address, such as `123456789.0` or
+  `123456789.39`
+* `operation`: the operation that needed the missing session, such as
+  `encrypt` or `decryptWhisperMessage`
+* `retryable: true`
+
+For group send failures, catch this error in the Baileys layer, delete or
+refresh the reported `addr` session, fetch/inject a new pre-key bundle for that
+device, and retry the send. This lets the application repair the one broken
+participant session instead of treating the entire group as unusable.

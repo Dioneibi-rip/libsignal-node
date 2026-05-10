@@ -12,6 +12,10 @@ const queueJob = require('./queue_job');
 
 const VERSION = 3;
 
+function formatSessionAddress(addr) {
+    return addr && typeof addr.toString === 'function' ? addr.toString() : undefined;
+}
+
 function assertBuffer(value) {
     if (!Buffer.isBuffer(value)) {
         const name = value == null ? String(value) : value.constructor.name;
@@ -54,7 +58,7 @@ class SessionCipher {
     async getRecord() {
         const record = await this.storage.loadSession(this.addr.toString());
         if (record && !(record instanceof SessionRecord)) {
-            throw new TypeError('SessionRecord type expected from loadSession'); 
+            throw new TypeError('SessionRecord type expected from loadSession');
         }
         return record;
     }
@@ -68,17 +72,24 @@ class SessionCipher {
         return await queueJob(this.addr.toString(), awaitable);
     }
 
+    createNoSessionError(message, operation) {
+        return new errors.NoSessionError(message, {
+            addr: formatSessionAddress(this.addr),
+            operation
+        });
+    }
+
     async encrypt(data) {
         assertBuffer(data);
         const ourIdentityKey = await this.storage.getOurIdentity();
         return await this.queueJob(async () => {
             const record = await this.getRecord();
             if (!record) {
-                throw new errors.SessionError("No sessions");
+                throw this.createNoSessionError("No sessions", 'encrypt');
             }
             const session = record.getOpenSession();
             if (!session) {
-                throw new errors.SessionError("No open session");
+                throw this.createNoSessionError("No open session", 'encrypt');
             }
             const remoteIdentityKey = session.indexInfo.remoteIdentityKey;
             if (!await this.storage.isTrustedIdentity(this.addr.id, remoteIdentityKey)) {
@@ -140,15 +151,15 @@ class SessionCipher {
         });
     }
 
-    async decryptWithSessions(data, sessions) {
+    async decryptWithSessions(data, sessions, operation = 'decrypt') {
         // Iterate through the sessions, attempting to decrypt using each one.
         // Stop and return the result if we get a valid result.
         if (!sessions.length) {
-            throw new errors.SessionError("No sessions available");
-        }   
+            throw this.createNoSessionError("No sessions available", operation);
+        }
         const errs = [];
         for (const session of sessions) {
-            let plaintext; 
+            let plaintext;
             try {
                 plaintext = await this.doDecryptWhisperMessage(data, session);
                 session.indexInfo.used = Date.now();
@@ -160,11 +171,14 @@ class SessionCipher {
                 errs.push(e);
             }
         }
-        // console.error("Failed to decrypt message with any known session...");
-        for (const e of errs) {
-            // console.error("Session error:" + e, e.stack);
-        }
-        throw new errors.SessionError("No matching sessions found for message");
+        // Keep the individual failures available for diagnostics without logging secrets.
+        throw new errors.SessionError("No matching sessions found for message", {
+            code: 'NO_MATCHING_SESSION',
+            addr: formatSessionAddress(this.addr),
+            operation,
+            retryable: true,
+            errors: errs
+        });
     }
 
     async decryptWhisperMessage(data) {
@@ -172,13 +186,13 @@ class SessionCipher {
         return await this.queueJob(async () => {
             const record = await this.getRecord();
             if (!record) {
-                throw new errors.SessionError("No session record");
+                throw this.createNoSessionError("No session record", 'decryptWhisperMessage');
             }
-            const result = await this.decryptWithSessions(data, record.getSessions());
+            const result = await this.decryptWithSessions(data, record.getSessions(), 'decryptWhisperMessage');
             const remoteIdentityKey = result.session.indexInfo.remoteIdentityKey;
             if (!await this.storage.isTrustedIdentity(this.addr.id, remoteIdentityKey)) {
                 throw new errors.UntrustedIdentityKeyError(this.addr.id, remoteIdentityKey);
-            }   
+            }
             if (record.isClosed(result.session)) {
                 // It's possible for this to happen when processing a backlog of messages.
                 // The message was, hopefully, just sent back in a time when this session
@@ -236,7 +250,7 @@ class SessionCipher {
             throw new Error("Tried to decrypt on a sending chain");
         }
         this.fillMessageKeys(chain, message.counter);
-        if (!chain.messageKeys.hasOwnProperty(message.counter)) {
+        if (!Object.prototype.hasOwnProperty.call(chain.messageKeys, message.counter)) {
             // Most likely the message was already decrypted and we are trying to process
             // twice.  This can happen if the user restarts before the server gets an ACK.
             throw new errors.MessageCounterError('Key used already or never filled');
