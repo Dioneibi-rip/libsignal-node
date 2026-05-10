@@ -31,7 +31,7 @@ class SessionEntry {
     addChain(key, value) {
         assertBuffer(key);
         const id = key.toString('base64');
-        if (this._chains.hasOwnProperty(id)) {
+        if (Object.prototype.hasOwnProperty.call(this._chains, id)) {
             throw new Error("Overwrite attempt");
         }
         this._chains[id] = value;
@@ -45,7 +45,7 @@ class SessionEntry {
     deleteChain(key) {
         assertBuffer(key);
         const id = key.toString('base64');
-        if (!this._chains.hasOwnProperty(id)) {
+        if (!Object.prototype.hasOwnProperty.call(this._chains, id)) {
             throw new ReferenceError("Not Found");
         }
         delete this._chains[id];
